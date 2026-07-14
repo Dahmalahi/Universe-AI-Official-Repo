@@ -1,0 +1,605 @@
+Creating a plugin for Universe X AI
+
+## 1. The Plugin File Format (`.txt`)
+
+A plugin is just a plain text file (`.txt`) with two parts:
+1. **Metadata headers** (Name, Command, Description, etc. — plus an optional `Depends:` header, see section 6d)
+2. **The Code section** (actual JavaScript)
+
+### Basic Template:
+```txt
+PluginName: My Plugin
+Command: mycommand
+Version: 1.0
+Author: Your Name
+Description: What this plugin does
+Type: tool
+
+Code:
+function execute(input) {
+    // Your JavaScript code goes here
+    return "Hello from my plugin!";
+}
+```
+
+---
+
+## 2. Writing Your First Plugin: "Hello World"
+
+Create a file named **`helloworld.txt`**:
+
+```txt
+PluginName: Hello World
+Command: hello
+Version: 1.0
+Author: Universe AI
+Description: Say hello to the world
+Type: tool
+
+Code:
+function execute(input) {
+    var name = input.trim();
+    if (name.length === 0) {
+        return "Hello, World!";
+    } else {
+        return "Hello, " + name + "!";
+    }
+}
+```
+
+---
+
+## 3. Understanding the `execute(input)` Function
+
+Every plugin **must** have a function named `execute` that takes one parameter (`input`).
+
+- `input` = everything the user types **after** the command name.
+- The function **must return** a value (string, number, or `JSImage`).
+- Each call to `execute()` runs in a **fresh script environment** - a plugin
+  has no memory of its own between invocations (no shared JS-level globals
+  persist). If your plugin needs to remember something between calls (e.g.
+  "search" stashing results so a later "open 2" can read them back), use
+  `remember(key, value)` / `recall(key)` - see section 6b.
+
+### Example:
+- User types: `hello Bob`
+- `input` = `"Bob"`
+- Plugin returns: `"Hello, Bob!"`
+
+---
+
+## 4. Plugin "Types"
+
+`Type:` is a free-form category label - PluginScreen groups plugins by
+whatever string you put here, and the user can cycle through categories in
+the Plugins menu by pressing `#`. You can invent your own category name and
+it'll just work. Two values are worth knowing because they're used
+consistently across bundled plugins:
+
+| Type | Description |
+|------|-------------|
+| `tool` | Standard text-based plugin (joke, weather, calculator) |
+| `media` | Image-generating plugin. **Auto-animated** by ChatScreen! (the only `Type` with special runtime behavior - see section 5) |
+| *(anything else)* | Just a category label for the Plugins menu filter - e.g. some bundled plugins use `smart` for AI-assisted tools. No special behavior beyond grouping. |
+
+---
+
+## 5. Media Plugin (Image + Auto-Animation)
+
+A `media` plugin **must** accept `<frame> <totalFrames>` as input and return a `JSImage`.
+
+### Example: `bounce.txt` (Animated Bouncing Ball)
+
+```txt
+PluginName: Bounce
+Command: bounce
+Version: 1.0
+Author: Universe AI
+Description: Animated bouncing ball (usage: bounce <frame> <total>)
+Type: media
+
+Code:
+function execute(input) {
+    var parts = input.trim().split(" ");
+    if (parts.length < 2) {
+        return "Usage: bounce <frame> <totalFrames>";
+    }
+    var frame = parseInt(parts[0]);
+    var total = parseInt(parts[1]);
+    
+    // Create a 32x32 canvas
+    var img = newImage(32, 32);
+    img.clear(rgb(20, 20, 30));
+    
+    // Calculate ball position
+    var progress = frame / total;
+    var x = 16 + 12 * Math.cos(progress * 2 * Math.PI);
+    var y = 16 + 12 * Math.sin(progress * 2 * Math.PI);
+    
+    // Draw the ball
+    img.fillCircle(x, y, 4 + 2 * Math.sin(progress * 2 * Math.PI), rgb(255, 128, 0));
+    
+    // Return the image (ChatScreen will animate it automatically)
+    return img;
+}
+```
+
+### How Media Plugins Work:
+1. User types: `bounce 30 10`
+2. `bounce.txt` is called with `frame=0, total=30` → returns `JSImage` frame 0
+3. **ChatScreen** automatically loops: `frame=1, frame=2, ... frame=29`
+4. It plays back at **10 FPS** (frames per second)
+
+### Image size limit
+`newImage(w, h)` silently clamps both dimensions to **1-96px** - anything
+outside that range is clamped rather than rejected, to keep memory and
+render time sane on CLDC hardware. Don't rely on a canvas larger than 96x96.
+
+### Giving an image a real caption
+By default, a returned image shows a plain `[pluginName]` bubble caption in
+chat. Set `img.caption` to a string before returning to show real text
+instead - handy for e.g. an image-plus-description result:
+
+```js
+var img = newImage(32, 32);
+img.clear(rgb(0, 0, 0));
+img.caption = "A generated sunset, " + input;
+return img;
+```
+
+---
+
+## 6. Using `get(url)` and `post(url, body)` for Network Data
+
+### Example: `weather.txt`
+
+```txt
+PluginName: Weather
+Command: weather
+Version: 1.0
+Author: Universe AI
+Description: Get current weather for any city
+Type: tool
+
+Code:
+function execute(input) {
+    var city = input.trim();
+    if (city.length === 0) {
+        return "Usage: weather <city>";
+    }
+    var url = "http://wttr.in/" + city + "?format=3";
+    var result = get(url);
+    if (result !== null && result.length > 0) {
+        return result.trim();
+    }
+    return "Could not fetch weather.";
+}
+```
+
+`post(url, body)` works the same way but sends `body` as a POST request and
+returns the response body, e.g. `post("https://api.example.com/echo", "hi")`.
+
+---
+
+## 6a. Using `search(query)` and `scrape(url)`
+
+Two more network built-ins beyond `get`/`post`:
+
+- **`search(query)`** - runs a DuckDuckGo Lite search and returns a JSON
+  string: `{"query":"...","results":[{"title":"...","url":"..."}, ...]}`.
+  Parse it with `JSON.parse()` to loop over results.
+- **`scrape(url)`** - fetches a page and returns a JSON summary of it:
+  title, headings, paragraphs, and links, so you don't have to hand-write
+  HTML parsing in a plugin.
+
+```js
+function execute(input) {
+    var raw = search(input.trim());
+    var data = JSON.parse(raw);
+    if (data.results.length === 0) {
+        return "No results for '" + input + "'.";
+    }
+    var out = "";
+    for (var i = 0; i < data.results.length && i < 5; i++) {
+        out += (i + 1) + ". " + data.results[i].title + "\n";
+    }
+    remember("last_search", raw); // so a later "open 2" command can read it back
+    return out.trim();
+}
+```
+
+## 6b. Using `remember(key, value)` and `recall(key)`
+
+Since each `execute()` call starts with a clean JS scope, use these two
+built-ins for any state a plugin needs across separate invocations (e.g. a
+paginated result list, a running total, a saved setting). Values are stored
+as plain strings on-device (JSR-75/RMS, same as the app's own storage) and
+survive across chat turns - `recall()` returns `""` if the key was never set.
+
+```js
+function execute(input) {
+    var count = parseInt(recall("uses") || "0");
+    count = count + 1;
+    remember("uses", String(count));
+    return "This plugin has been used " + count + " time(s).";
+}
+```
+
+## 6c. Using `fetchImage(url)`
+
+Fetches a real image from the network and returns it as a `JSImage`,
+downscaled (preserving aspect ratio) so its longer side fits within 96px -
+the same size ceiling as `newImage()`. Returns `null` if the URL doesn't
+resolve to a decodable image or the fetch fails, so always null-check before
+using it:
+
+```js
+function execute(input) {
+    var img = fetchImage(input.trim());
+    if (img === null) {
+        return "Couldn't load that image.";
+    }
+    img.caption = "Fetched: " + input;
+    return img;
+}
+```
+
+---
+
+## 6d. Declaring Dependencies with `Depends:`
+
+If your plugin's code calls another plugin's command (or otherwise assumes
+it's installed), add an optional `Depends:` header listing the **command
+names** it needs, comma-separated:
+
+```txt
+PluginName: Article Reader
+Command: readarticle
+Version: 1.0
+Author: Universe AI
+Description: Summarizes an article, reusing the wiki/summarize plugins
+Type: tool
+Depends: wiki, summarize
+
+Code:
+function execute(input) {
+    // ... calls into commands installed via the Depends header above ...
+}
+```
+
+When the user installs a plugin with a `Depends:` header, the installer
+automatically walks the list and installs any of those commands that aren't
+already present, recursively (so a chain of dependencies resolves in one
+install, not one by one). A few behaviors worth knowing:
+
+- **Not fatal if a dependency is missing.** If a listed command isn't found
+  on the server, your plugin still installs - the returned message just adds
+  a warning that your plugin may not work correctly until that dependency
+  exists. There's no hard failure that blocks installation.
+- **Already-installed dependencies are skipped**, and a dependency chain
+  won't loop forever - the resolver gives up after 5 levels deep as a guard
+  against a cycle (A depends on B depends on A).
+- **Match by command, not plugin name.** List the `Command:` value of the
+  dependency (e.g. `wiki`), not its `PluginName:`.
+- This only handles *installation* - it doesn't check dependencies at
+  runtime, so your `execute()` code should still handle the case where a
+  called command somehow isn't there (e.g. the user manually uninstalled it
+  afterward).
+
+---
+
+## 7. Using Objects and JSON
+
+`JSEngine` supports object literals and `JSON.stringify()`/`JSON.parse()`:
+
+```txt
+PluginName: Dictionary
+Command: dict
+Version: 1.0
+Author: Universe AI
+Description: Look up word definitions
+Type: tool
+
+Code:
+function execute(input) {
+    var word = input.trim().toLowerCase();
+    if (word.length === 0) {
+        return "Usage: dict <word>";
+    }
+    
+    // Object literal (NOW SUPPORTED!)
+    var definitions = {
+        "hello": "An expression used as a greeting.",
+        "gravity": "The force that attracts objects toward each other.",
+        "java": "A programming language used to build platform-independent apps.",
+        "offline": "Not connected to or requiring the internet."
+    };
+    
+    if (definitions.hasOwnProperty(word)) {
+        return definitions[word];
+    }
+    return "I don't have a definition for '" + word + "' yet.";
+}
+```
+
+`Object.keys(obj)`, `Object.values(obj)`, and `Object.assign(target, src)`
+are also available for working with object literals.
+
+---
+
+## 8. Using `new` and `this` (Constructors)
+
+```txt
+PluginName: Person
+Command: person
+Version: 1.0
+Author: Universe AI
+Description: Create a person object
+Type: tool
+
+Code:
+function Person(name, age) {
+    this.name = name;
+    this.age = age;
+    this.greet = function() {
+        return "Hello, I'm " + this.name;
+    };
+}
+
+function execute(input) {
+    var parts = input.trim().split(" ");
+    if (parts.length < 2) {
+        return "Usage: person <name> <age>";
+    }
+    var p = new Person(parts[0], parseInt(parts[1]));
+    return p.greet() + " and I'm " + p.age + " years old.";
+}
+```
+
+---
+
+## 9. Using `switch` and `do..while`
+
+```txt
+PluginName: Calculator
+Command: calc
+Version: 1.0
+Author: Universe AI
+Description: Simple calculator
+Type: tool
+
+Code:
+function execute(input) {
+    var parts = input.trim().split(" ");
+    if (parts.length < 3) {
+        return "Usage: calc <num1> <op> <num2>";
+    }
+    var a = parseFloat(parts[0]);
+    var op = parts[1];
+    var b = parseFloat(parts[2]);
+    var result;
+    
+    switch (op) {
+        case "+":
+            result = a + b;
+            break;
+        case "-":
+            result = a - b;
+            break;
+        case "*":
+            result = a * b;
+            break;
+        case "/":
+            if (b === 0) return "Cannot divide by zero!";
+            result = a / b;
+            break;
+        default:
+            return "Unknown operator. Use +, -, *, /";
+    }
+    return a + " " + op + " " + b + " = " + result;
+}
+```
+
+---
+
+## 10. Using `setPixel()` to Generate Art
+
+```txt
+PluginName: Pixel Art
+Command: pixelart
+Version: 1.0
+Author: Universe AI
+Description: Generate pixel art patterns
+Type: media
+
+Code:
+function execute(input) {
+    var img = newImage(32, 32);
+    var pattern = input.trim().toLowerCase();
+    
+    if (pattern === "heart") {
+        img.fillCircle(16, 10, 8, rgb(255, 0, 0));
+        img.fillCircle(10, 14, 8, rgb(255, 0, 0));
+        img.fillCircle(22, 14, 8, rgb(255, 0, 0));
+        img.fillRect(10, 14, 12, 10, rgb(255, 0, 0));
+    } else if (pattern === "smile") {
+        img.fillCircle(16, 16, 14, rgb(255, 255, 0));
+        img.fillCircle(11, 12, 4, rgb(0, 0, 0));
+        img.fillCircle(21, 12, 4, rgb(0, 0, 0));
+        img.drawLine(10, 20, 22, 20, rgb(0, 0, 0));
+    } else {
+        // Default checkerboard
+        for (var y = 0; y < 32; y++) {
+            for (var x = 0; x < 32; x++) {
+                if ((x + y) % 2 === 0) {
+                    img.setPixel(x, y, rgb(255, 255, 255));
+                }
+            }
+        }
+    }
+    return img;
+}
+```
+
+---
+
+## 11. `console.log()` and Debugging
+
+`console.log()`, `.info()`, `.warn()`, `.error()`, and `.debug()` all work
+the same way: they format their arguments space-separated and record them
+to an in-memory log for the current run (also mirrored to the device's
+stdout if one is attached). This doesn't appear in the chat reply itself -
+it's for tracing plugin logic while developing, not for user-facing output.
+Use `return` for anything the user should actually see.
+
+---
+
+## 12. `setTimeout` / `setInterval` - How They *Really* Work Here
+
+`setTimeout(fn, delay)`, `setInterval(fn, delay)`, `clearTimeout(id)`, and
+`clearInterval(id)` are all supported, but **they are not real delayed
+timers**. A plugin's `execute()` call is a single synchronous function call
+with no event loop running afterward for a callback to fire into later. So:
+
+- Callbacks registered during `execute()` are queued, then run **immediately
+  after `execute()` returns**, in ascending-delay order (best-effort
+  ordering, not real wall-clock timing) - all before the plugin's result is
+  handed back to chat.
+- `setInterval` callbacks re-queue themselves the same way, capped at 200
+  total firings per run as a safety valve against runaway loops.
+- Use these for **sequencing logic within a single plugin call** (e.g. "do
+  A, then after registering it as delay 0, do B before returning"), not for
+  anything that should visibly happen later in the chat - there's no way for
+  a plugin to make new output appear after it has already returned.
+
+---
+
+## 13. Complete Plugin API Reference (What you can use)
+
+| Category | What's Available |
+|----------|------------------|
+| **Language** | `var`, `function`, `if/else`, `for`, `while`, `do..while`, `switch`, `return`, `break`, `continue`, `try/catch`, `new`, `this`, `instanceof`, `delete`, `in`, `void`, `typeof`, ternary `? :` |
+| **Objects** | `{ a: 1, b: 2 }`, `obj.prop`, `obj["prop"]`, `Object.keys()`, `Object.values()`, `Object.assign()`, `JSON.stringify()`, `JSON.parse()` |
+| **Arrays** | `[1,2,3]`, `push()`, `pop()`, `shift()`, `unshift()`, `join()`, `indexOf()`, `slice()`, `splice()`, `reverse()`, `concat()`, `forEach()`, `every()`, `some()`, `Array.isArray()`, `length` |
+| **Strings** | `split()`, `trim()`, `toUpperCase()`, `toLowerCase()`, `indexOf()`, `lastIndexOf()`, `charAt()`, `charCodeAt()`, `replace()`, `replaceAll()`, `substring()`, `slice()`, `startsWith()`, `endsWith()`, `includes()`, `repeat()`, `padStart()`, `padEnd()`, `concat()`, `length` |
+| **Math** | `Math.sqrt()`, `Math.abs()`, `Math.floor()`, `Math.ceil()`, `Math.round()`, `Math.pow()`, `Math.max()`, `Math.min()`, `Math.random()`, `Math.sin()`, `Math.cos()`, `Math.tan()`, `Math.asin()`, `Math.acos()`, `Math.atan()`, `Math.atan2()`, `Math.exp()`, `Math.log()`, `Math.log10()`, `Math.log2()`, `Math.sign()`, `Math.PI`, `Math.E` |
+| **Date** | `new Date()`, `Date.now()`, `date.getTime()`, `date.setTime()` (`Date.parse()` always returns `NaN` - no calendar parsing on CLDC 1.1) |
+| **Regex** | `/a\|b/`, `/\\s/`, `/\\d/`, `/\\w/`, `i` and `g` flags, `.replace()` (no `.test()`/`.match()` yet) |
+| **Console** | `console.log()`, `.info()`, `.warn()`, `.error()`, `.debug()` - see section 11 |
+| **Timers** | `setTimeout()`, `setInterval()`, `clearTimeout()`, `clearInterval()` - deferred-not-delayed, see section 12 |
+| **Networking** | `get(url)`, `post(url, body)`, `search(query)`, `scrape(url)`, `fetchImage(url)` - see sections 6, 6a, 6c |
+| **Persistence** | `remember(key, value)`, `recall(key)` - see section 6b |
+| **Images** | `newImage(w, h)`, `rgb(r, g, b)` |
+| **Misc** | `random(min, max)` (returns an **integer** in range, not a float), `parseFloat()`, `parseInt(s, radix)`, `String()`, `isNaN()`, `eval()`, `length` |
+| **JSImage** | `setPixel()`, `getPixel()`, `clear()`, `fillRect()`, `drawRect()`, `drawLine()`, `fillCircle()`, `width`, `height`, `caption` (settable string, see section 5), `toAscii()` |
+
+---
+
+## 14. Hosting Your Plugin
+
+Your plugin needs to be hosted on a server accessible via:  
+`http://plugin.kesug.com/api.php`
+
+### Server API Requirements:
+
+| Endpoint | Description |
+|----------|--------------|
+| `?action=list` | Returns list of available plugins (one per line): `filename|Name|Type|Command|Description` |
+| `?action=download&file=filename.txt` | Returns the full plugin `.txt` file content |
+
+### Example Server Response (`?action=list`):
+```
+weather.txt|Weather|tool|weather|Get weather info
+bounce.txt|Bounce|media|bounce|Animated bouncing ball
+pixelart.txt|Pixel Art|media|pixelart|Generate pixel art
+```
+
+---
+
+## 15. Testing Your Plugin Locally
+
+You can test plugins **without uploading to the server** by modifying the server response or using the emulator's file system.
+
+### Quick test:
+1. Create `mytest.txt` with your plugin code
+2. In your server's `api.php`, add:
+   ```
+   mytest.txt|My Test|tool|mytest|Test plugin
+   ```
+3. In `api.php?action=download&file=mytest.txt`, return the content of `mytest.txt`
+4. On your app, press `*` to refresh plugins
+5. Install and run `mytest`
+
+---
+
+## 16. Step-by-Step Plugin Creation Checklist
+
+✅ **Step 1:** Write your plugin code in a `.txt` file  
+✅ **Step 2:** Ensure `execute(input)` returns a valid value  
+✅ **Step 3:** If `Type: media`, ensure it returns a `JSImage` (max 96x96) and accepts `<frame> <total>`  
+✅ **Step 4:** If your plugin needs state across calls, use `remember()`/`recall()` instead of assuming globals persist  
+✅ **Step 4b:** If your code calls another plugin's command, add a `Depends:` header so it auto-installs (see section 6d)  
+✅ **Step 5:** Upload the `.txt` file to your server  
+✅ **Step 6:** Update `?action=list` to include your plugin  
+✅ **Step 7:** On the app, go to `Plugins` → press `*` to refresh  
+✅ **Step 8:** Select your plugin → press Fire to install  
+✅ **Step 9:** Use your plugin in chat by typing its command  
+
+---
+
+## 17. Complete Example: Advanced Plugin
+
+```txt
+PluginName: Advanced Example
+Command: advanced
+Version: 1.0
+Author: Universe AI
+Description: Demonstrates all JSEngine features
+Type: tool
+
+Code:
+function execute(input) {
+    // Objects
+    var config = {
+        name: "Universe AI",
+        version: 1.0,
+        features: ["chat", "plugins", "images"]
+    };
+    
+    // Arrays + methods
+    var arr = [1, 2, 3];
+    arr.push(4);
+    var joined = arr.join("-");
+    
+    // String methods
+    var upper = input.toUpperCase();
+    
+    // Math
+    var sqrt = Math.sqrt(16);
+    
+    // Date
+    var now = new Date();
+    var timestamp = now.getTime();
+    
+    // JSON
+    var json = JSON.stringify(config);
+    
+    // Cross-call state
+    var calls = parseInt(recall("advanced_calls") || "0") + 1;
+    remember("advanced_calls", String(calls));
+    
+    // Ternary
+    var result = input.length > 0 ? "You typed: " + input : "You typed nothing";
+    
+    return "Name: " + config.name + "\n" +
+           "Joined array: " + joined + "\n" +
+           "Uppercase: " + upper + "\n" +
+           "SQRT(16): " + sqrt + "\n" +
+           "Timestamp: " + timestamp + "\n" +
+           "JSON: " + json + "\n" +
+           "Calls so far: " + calls + "\n" +
+           "Result: " + result;
+}
+```
+
+---

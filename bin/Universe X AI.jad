@@ -1,0 +1,8 @@
+MIDlet-1: Universe X AI, Universe X AI.png, com.universeai.UniverseAI
+MIDlet-Jar-Size: 253123
+MIDlet-Jar-URL: Universe X AI.jar
+MIDlet-Name: Universe X AI
+MIDlet-Vendor: DASH ANIAMTION V2
+MIDlet-Version: 1.2.5
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0
